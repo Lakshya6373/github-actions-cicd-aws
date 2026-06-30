@@ -1,0 +1,84 @@
+# CD Pipeline — Update GitOps Repo for ArgoCD
+name: CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag to deploy"
+        required: true
+      environment:
+        description: "Target environment"
+        required: true
+        default: "dev"
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+
+  repository_dispatch:
+    types: [deploy]
+
+permissions:
+  contents: write
+
+env:
+  GITOPS_REPO: Lakshya6373/argocd-gitops
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || github.event.client_payload.environment || 'dev' }}
+
+    steps:
+      - name: Determine image tag
+        id: vars
+        run: |
+          if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+            echo "tag=${{ github.event.client_payload.image_tag }}" >> $GITHUB_OUTPUT
+            echo "env=${{ github.event.client_payload.environment }}" >> $GITHUB_OUTPUT
+          else
+            echo "tag=${{ github.event.inputs.image_tag }}" >> $GITHUB_OUTPUT
+            echo "env=${{ github.event.inputs.environment }}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Checkout GitOps repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GITOPS_REPO }}
+          token: ${{ secrets.GITOPS_PAT }}
+          path: gitops
+
+      - name: Update image tag
+        run: |
+          ENV="${{ steps.vars.outputs.env }}"
+          TAG="${{ steps.vars.outputs.tag }}"
+          FILE="gitops/manifests/sample-app/overlays/${ENV}/kustomization.yaml"
+
+          echo "Updating ${FILE} with tag: ${TAG}"
+          sed -i "s/newTag: .*/newTag: \"${TAG}\"/" "${FILE}"
+
+          cat "${FILE}"
+
+      - name: Commit and push
+        run: |
+          cd gitops
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add .
+          git diff --staged --quiet && echo "No changes" && exit 0
+          git commit -m "cd: deploy image tag ${{ steps.vars.outputs.tag }} to ${{ steps.vars.outputs.env }}"
+          git push
+
+      - name: Summary
+        run: |
+          echo "### Deployment Triggered" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Field | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|-------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Image Tag | \`${{ steps.vars.outputs.tag }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Environment | \`${{ steps.vars.outputs.env }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| GitOps Repo | ${{ env.GITOPS_REPO }} |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "ArgoCD will detect the change and reconcile within 3 minutes." >> $GITHUB_STEP_SUMMARY
